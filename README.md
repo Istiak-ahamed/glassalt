@@ -1,12 +1,29 @@
-<p>
-  <img src="assets/icon.svg" width="56" alt="glassalt icon" />
+<p align="center">
+  <img src="docs/banner.png" width="100%" alt="glassalt banner" />
 </p>
 
-# glassalt
+<p align="center">
+  <a href="https://github.com/Istiak-ahamed/glassalt/releases">Releases</a> ·
+  <a href="#demo">Demo</a> ·
+  <a href="#measured-footprint">Benchmarks</a> ·
+  <a href="#try-it-zero-risk---try">Try It</a> ·
+  <a href="CODE_SIGNING_POLICY.md">Code Signing Policy</a> ·
+  <strong>MIT OR Apache-2.0</strong>
+</p>
 
 **macOS-style `Alt+Tab` and `Alt+~` window switching for Windows 11 — one native Rust `.exe`.**
 
 No WebView2. No taskbar replacement. No background service. No account. No telemetry.
+
+## Demo
+
+<p align="center">
+  <img src="docs/demo.gif" width="800" alt="glassalt demo: Alt+Tab, Alt+~ multi-window expansion, and Dark/Light Liquid Glass themes" />
+</p>
+
+| Dark Liquid Glass | Light Liquid Glass |
+| --- | --- |
+| <img src="docs/demo-dark.png" width="100%" alt="glassalt Dark Liquid Glass switcher and Settings panel" /> | <img src="docs/demo-light.png" width="100%" alt="glassalt Light Liquid Glass switcher and Welcome card" /> |
 
 ## Why Not Default Windows Alt+Tab?
 
