@@ -1,25 +1,58 @@
-//! Minimal native Win32 `Shell_NotifyIconW` system tray icon with right-click menu.
-//!
-//! Zero extra crates; RAII `Drop` removes the tray icon and destroys its message window.
+//! Minimal native Win32 `Shell_NotifyIconW` system tray icon with right-click menu
+//! and custom frameless dark-Acrylic welcome card (no `MessageBoxW`).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWriteCreateFactory, IDWriteFactory,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, HICON, IDI_APPLICATION, LoadIconW, MB_ICONINFORMATION, MB_OK, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MessageBoxW, RegisterClassW, SetForegroundWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_LBUTTONDBLCLK,
-    WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
+    DispatchMessageW, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_SHOW, SetForegroundWindow,
+    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WM_APP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, Interface, w};
 
 use crate::hook::HookHandle;
+use crate::overlay::apply_acrylic_backdrop;
 
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const TRAY_ICON_ID: u32 = 1;
@@ -28,8 +61,19 @@ const CMD_TOGGLE_PAUSE: u32 = 1001;
 const CMD_WELCOME: u32 = 1002;
 const CMD_EXIT: u32 = 1003;
 
+const CARD_W_DIP: f32 = 420.0;
+const CARD_H_DIP: f32 = 304.0;
+const BTN_X_DIP: f32 = 148.0;
+const BTN_Y_DIP: f32 = 228.0;
+const BTN_W_DIP: f32 = 124.0;
+const BTN_H_DIP: f32 = 36.0;
+
 static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
+static WELCOME_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static WELCOME_OPEN: AtomicBool = AtomicBool::new(false);
+static WELCOME_DISMISSED: AtomicBool = AtomicBool::new(false);
+static WELCOME_DPI_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
 /// RAII handle owning the system tray icon and its hidden message window.
 pub struct TrayIcon {
@@ -116,23 +160,470 @@ impl Drop for TrayIcon {
     }
 }
 
-/// Shows the concise native welcome / controls notice.
+/// Shows the custom frameless dark-Acrylic welcome card.
+/// Dismisses cleanly on **Got it** click, `Enter`, or `Esc`.
 pub fn show_welcome_dialog() {
-    let title = HSTRING::from(format!("glassalt v{}", env!("CARGO_PKG_VERSION")));
-    let body = HSTRING::from(
-        "glassalt is running in your Windows system tray.\n\n\
-         Controls (while holding Alt):\n\
-           • Alt + Tab / Shift+Tab : Cycle grouped apps\n\
-           • Alt + ~ (above Tab)   : Cycle windows of selected app\n\
-           • 1–9                   : Direct jump\n\
-           • W / Q                 : Close window / Quit app group\n\
-           • Esc                   : Cancel\n\n\
-         Right-click the tray icon to Pause, reopen this guide, or Exit.",
-    );
-    // SAFETY: Standard informational `MessageBoxW`.
-    unsafe {
-        let _ = MessageBoxW(None, &body, &title, MB_OK | MB_ICONINFORMATION);
+    if WELCOME_OPEN.swap(true, Ordering::AcqRel) {
+        return;
     }
+    WELCOME_DISMISSED.store(false, Ordering::Release);
+
+    let _ = run_welcome_card();
+    WELCOME_OPEN.store(false, Ordering::Release);
+}
+
+fn run_welcome_card() -> Result<(), String> {
+    let class_name = w!("glassalt_welcome_class");
+
+    // SAFETY: Creating a compact frameless dark-Acrylic welcome card with DComp + D2D.
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        WELCOME_CLASS_REGISTERED.get_or_init(|| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(welcome_wnd_proc),
+                hInstance: hinstance.into(),
+                hbrBackground: HBRUSH(std::ptr::null_mut()),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        });
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&raw mut pt);
+        let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if GetMonitorInfoW(monitor, &raw mut mi).as_bool() {
+            mi.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        };
+
+        let temp_hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            class_name,
+            w!("glassalt"),
+            WS_POPUP,
+            work.left,
+            work.top,
+            CARD_W_DIP as i32,
+            CARD_H_DIP as i32,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(welcome) failed: {e}"))?;
+
+        let dpi = GetDpiForWindow(temp_hwnd).max(96);
+        let scale = (dpi as f32) / 96.0;
+        WELCOME_DPI_SCALE.store((scale * 100.0).round() as u32, Ordering::Release);
+
+        let w_px = (CARD_W_DIP * scale).round() as i32;
+        let h_px = (CARD_H_DIP * scale).round() as i32;
+        let x = work.left + ((work.right - work.left) - w_px) / 2;
+        let y = work.top + ((work.bottom - work.top) - h_px) / 2;
+
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+            temp_hwnd,
+            Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST),
+            x,
+            y,
+            w_px,
+            h_px,
+            windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+        );
+
+        apply_acrylic_backdrop(temp_hwnd);
+
+        let _ = render_welcome_card(temp_hwnd, w_px as u32, h_px as u32, dpi as f32);
+        let _ = ShowWindow(temp_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(temp_hwnd);
+
+        let mut msg = MSG::default();
+        while !WELCOME_DISMISSED.load(Ordering::Acquire) {
+            while PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+
+        let _ = DestroyWindow(temp_hwnd);
+    }
+
+    Ok(())
+}
+
+unsafe fn render_welcome_card(
+    hwnd: HWND,
+    width_px: u32,
+    height_px: u32,
+    dpi: f32,
+) -> Result<(), String> {
+    // SAFETY: Standard D3D11 + DComp + D2D + DirectWrite setup for the welcome card.
+    unsafe {
+        let mut d3d_device: Option<ID3D11Device> = None;
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            windows::Win32::Foundation::HMODULE::default(),
+            flags,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&raw mut d3d_device),
+            None,
+            None,
+        )
+        .is_err()
+        {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                windows::Win32::Foundation::HMODULE::default(),
+                flags,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&raw mut d3d_device),
+                None,
+                None,
+            )
+            .map_err(|e| format!("welcome D3D11 failed: {e}"))?;
+        }
+        let d3d_device = d3d_device.ok_or_else(|| "welcome D3D11 null".to_owned())?;
+        let dxgi_device: IDXGIDevice = d3d_device.cast().map_err(|e| e.to_string())?;
+        let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            .map_err(|e| e.to_string())?;
+        let d2d_device: ID2D1Device = d2d_factory
+            .CreateDevice(&dxgi_device)
+            .map_err(|e| e.to_string())?;
+        let ctx: ID2D1DeviceContext = d2d_device
+            .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+            .map_err(|e| e.to_string())?;
+
+        let dxgi_adapter = dxgi_device.GetAdapter().map_err(|e| e.to_string())?;
+        let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent().map_err(|e| e.to_string())?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width_px,
+            Height: height_px,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        let swap_chain: IDXGISwapChain1 = dxgi_factory
+            .CreateSwapChainForComposition(&dxgi_device, &desc, None)
+            .map_err(|e| e.to_string())?;
+
+        let dcomp_device: IDCompositionDevice =
+            DCompositionCreateDevice(&dxgi_device).map_err(|e| e.to_string())?;
+        let target = dcomp_device
+            .CreateTargetForHwnd(hwnd, true)
+            .map_err(|e| e.to_string())?;
+        let visual = dcomp_device.CreateVisual().map_err(|e| e.to_string())?;
+        visual.SetContent(&swap_chain).map_err(|e| e.to_string())?;
+        target.SetRoot(&visual).map_err(|e| e.to_string())?;
+
+        let surface: IDXGISurface = swap_chain.GetBuffer(0).map_err(|e| e.to_string())?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let target_bmp: ID2D1Bitmap1 = ctx
+            .CreateBitmapFromDxgiSurface(&surface, Some(&props))
+            .map_err(|e| e.to_string())?;
+        ctx.SetTarget(&target_bmp);
+        ctx.SetDpi(dpi, dpi);
+
+        let dwrite: IDWriteFactory =
+            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| e.to_string())?;
+        let display_font = HSTRING::from("Segoe UI Variable Display");
+        let text_font = HSTRING::from("Segoe UI Variable Text");
+        let locale = HSTRING::from("en-us");
+
+        let title_fmt = dwrite
+            .CreateTextFormat(
+                &display_font,
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                22.0,
+                &locale,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = title_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = title_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        let sub_fmt = dwrite
+            .CreateTextFormat(
+                &text_font,
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                12.5,
+                &locale,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = sub_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = sub_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        let center_fmt = dwrite
+            .CreateTextFormat(
+                &text_font,
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.5,
+                &locale,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = center_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = center_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        let small_fmt = dwrite
+            .CreateTextFormat(
+                &text_font,
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                10.5,
+                &locale,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = small_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = small_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+        let border = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
+            .map_err(|e| e.to_string())?;
+        let pill = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)
+            .map_err(|e| e.to_string())?;
+        let btn_fill = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.18), None)
+            .map_err(|e| e.to_string())?;
+        let white = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.96), None)
+            .map_err(|e| e.to_string())?;
+        let muted = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.62), None)
+            .map_err(|e| e.to_string())?;
+        let faint = ctx
+            .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.44), None)
+            .map_err(|e| e.to_string())?;
+
+        ctx.BeginDraw();
+        ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
+
+        // Crisp 1-DIP inner hairline border.
+        let card = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: CARD_W_DIP - 0.5,
+                bottom: CARD_H_DIP - 0.5,
+            },
+            radiusX: 11.5,
+            radiusY: 11.5,
+        };
+        ctx.DrawRoundedRectangle(&card, &border, 1.0, None);
+
+        // Header: `glassalt` + muted version pill.
+        let title_u16: Vec<u16> = "glassalt".encode_utf16().collect();
+        ctx.DrawText(
+            &title_u16,
+            &title_fmt,
+            &rect(28.0, 22.0, 110.0, 32.0),
+            &white,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+
+        let ver_pill = D2D1_ROUNDED_RECT {
+            rect: rect(120.0, 28.0, 52.0, 22.0),
+            radiusX: 11.0,
+            radiusY: 11.0,
+        };
+        ctx.FillRoundedRectangle(&ver_pill, &pill);
+        let ver_u16: Vec<u16> = format!("v{}", env!("CARGO_PKG_VERSION"))
+            .encode_utf16()
+            .collect();
+        ctx.DrawText(
+            &ver_u16,
+            &small_fmt,
+            &ver_pill.rect,
+            &muted,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+
+        // Subtitle.
+        let sub_u16: Vec<u16> = "Running quietly in your system tray."
+            .encode_utf16()
+            .collect();
+        ctx.DrawText(
+            &sub_u16,
+            &sub_fmt,
+            &rect(28.0, 56.0, CARD_W_DIP - 56.0, 24.0),
+            &muted,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+
+        // Clean 2-column keycap grid.
+        let entries = [
+            ("Alt + Tab", "Cycle apps"),
+            ("Alt + ~", "Same-app windows"),
+            ("↓", "Expand group"),
+            ("W", "Close window"),
+            ("Q", "Quit app group"),
+            ("Esc", "Cancel"),
+        ];
+        for (idx, (key, desc)) in entries.iter().enumerate() {
+            let col = (idx % 2) as f32;
+            let row = (idx / 2) as f32;
+            let x = 28.0 + col * 188.0;
+            let y = 98.0 + row * 38.0;
+
+            let cap = D2D1_ROUNDED_RECT {
+                rect: rect(x, y, 68.0, 26.0),
+                radiusX: 6.0,
+                radiusY: 6.0,
+            };
+            ctx.FillRoundedRectangle(&cap, &pill);
+            ctx.DrawRoundedRectangle(&cap, &border, 1.0, None);
+            let k_u16: Vec<u16> = key.encode_utf16().collect();
+            ctx.DrawText(
+                &k_u16,
+                &small_fmt,
+                &cap.rect,
+                &white,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+
+            let d_u16: Vec<u16> = desc.encode_utf16().collect();
+            ctx.DrawText(
+                &d_u16,
+                &sub_fmt,
+                &rect(x + 78.0, y, 108.0, 26.0),
+                &muted,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+
+        // Primary rounded `Got it` button.
+        let btn = D2D1_ROUNDED_RECT {
+            rect: rect(BTN_X_DIP, BTN_Y_DIP, BTN_W_DIP, BTN_H_DIP),
+            radiusX: 10.0,
+            radiusY: 10.0,
+        };
+        ctx.FillRoundedRectangle(&btn, &btn_fill);
+        ctx.DrawRoundedRectangle(&btn, &border, 1.0, None);
+        let btn_u16: Vec<u16> = "Got it".encode_utf16().collect();
+        ctx.DrawText(
+            &btn_u16,
+            &center_fmt,
+            &btn.rect,
+            &white,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+
+        // Muted footer.
+        let footer_u16: Vec<u16> = "Right-click the tray icon to pause or quit"
+            .encode_utf16()
+            .collect();
+        ctx.DrawText(
+            &footer_u16,
+            &small_fmt,
+            &rect(20.0, 272.0, CARD_W_DIP - 40.0, 20.0),
+            &faint,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+
+        ctx.EndDraw(None, None).map_err(|e| e.to_string())?;
+        swap_chain
+            .Present(0, DXGI_PRESENT(0))
+            .ok()
+            .map_err(|e| e.to_string())?;
+        dcomp_device.Commit().map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+const fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+const fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+unsafe extern "system" fn welcome_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+                WELCOME_DISMISSED.store(true, Ordering::Release);
+                return LRESULT(0);
+            }
+        }
+        WM_LBUTTONDOWN => {
+            let scale = (WELCOME_DPI_SCALE.load(Ordering::Acquire) as f32) / 100.0;
+            let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let x_dip = x_px / scale.max(1.0);
+            let y_dip = y_px / scale.max(1.0);
+            if (BTN_X_DIP..=BTN_X_DIP + BTN_W_DIP).contains(&x_dip)
+                && (BTN_Y_DIP..=BTN_Y_DIP + BTN_H_DIP).contains(&y_dip)
+            {
+                WELCOME_DISMISSED.store(true, Ordering::Release);
+                return LRESULT(0);
+            }
+        }
+        _ => {}
+    }
+    // SAFETY: Default window procedure for unhandled messages.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 unsafe extern "system" fn tray_wnd_proc(

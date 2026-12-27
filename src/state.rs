@@ -26,6 +26,8 @@ pub enum Key {
     Escape,
     Left,
     Right,
+    Up,
+    Down,
     Q,
     W,
     /// Digit keys `1..=9`.
@@ -189,11 +191,16 @@ impl StateMachine {
                     StateAction::Consume(Some(UiEvent::OpenApps { reverse }))
                 }
                 Mode::AppCycle => StateAction::Consume(Some(UiEvent::CycleApps { reverse })),
-                Mode::WindowCycle => {
-                    self.mode = Mode::AppCycle;
-                    StateAction::Consume(Some(UiEvent::OpenApps { reverse }))
-                }
+                Mode::WindowCycle => StateAction::Consume(Some(UiEvent::CycleWindows { reverse })),
             },
+            Key::Down if self.mode == Mode::AppCycle => {
+                self.mode = Mode::WindowCycle;
+                StateAction::Consume(Some(UiEvent::OpenWindows { reverse: false }))
+            }
+            Key::Up if self.mode == Mode::WindowCycle => {
+                self.mode = Mode::AppCycle;
+                StateAction::Consume(Some(UiEvent::OpenApps { reverse: false }))
+            }
             Key::Escape if self.mode != Mode::Idle => {
                 self.mode = Mode::Idle;
                 StateAction::Consume(Some(UiEvent::Cancel))
@@ -400,14 +407,29 @@ mod tests {
     }
 
     #[test]
-    fn tab_while_in_window_cycle_returns_to_app_cycle() {
+    fn down_enters_window_cycle_tab_advances_and_up_returns_to_app_cycle() {
         let mut sm = StateMachine::new();
         sm.handle_event(down(Key::AltLeft, 0x38));
-        sm.handle_event(down(Key::Other, SCAN_CODE_TILDE));
+        sm.handle_event(down(Key::Tab, 0x0F));
+        assert_eq!(sm.mode(), Mode::AppCycle);
+
+        // Down arrow enters WindowCycle for selected app group.
+        assert_eq!(
+            sm.handle_event(down(Key::Down, 0x50)),
+            StateAction::Consume(Some(UiEvent::OpenWindows { reverse: false }))
+        );
         assert_eq!(sm.mode(), Mode::WindowCycle);
 
+        // Tab while in WindowCycle advances to the next window in that group.
         assert_eq!(
             sm.handle_event(down(Key::Tab, 0x0F)),
+            StateAction::Consume(Some(UiEvent::CycleWindows { reverse: false }))
+        );
+        assert_eq!(sm.mode(), Mode::WindowCycle);
+
+        // Up arrow returns cleanly to AppCycle.
+        assert_eq!(
+            sm.handle_event(down(Key::Up, 0x48)),
             StateAction::Consume(Some(UiEvent::OpenApps { reverse: false }))
         );
         assert_eq!(sm.mode(), Mode::AppCycle);

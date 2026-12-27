@@ -11,8 +11,9 @@ use std::thread::{self, JoinHandle};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_ESCAPE, VK_LEFT,
-    VK_LMENU, VK_LSHIFT, VK_MENU, VK_Q, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_TAB, VK_W,
+    GetAsyncKeyState, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_MENU, VK_Q, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_TAB, VK_UP,
+    VK_W,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
@@ -194,6 +195,8 @@ fn map_vk(vk: u32) -> Key {
         VK_ESCAPE => Key::Escape,
         VK_LEFT => Key::Left,
         VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
         VK_Q => Key::Q,
         VK_W => Key::W,
         VK_1 => Key::Digit(1),
