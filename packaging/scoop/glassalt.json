@@ -1,0 +1,35 @@
+{
+  "version": "0.2.1",
+  "description": "A tiny (0.35 MB), sub-millisecond macOS-style Liquid Glass Alt+Tab window switcher for Windows 11 written in Rust.",
+  "homepage": "https://github.com/Istiak-ahamed/glassalt",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Istiak-ahamed/glassalt/releases/download/v0.2.1/glassalt-v0.2.1-x64.zip",
+      "hash": "8549bf97ab81ff5a5f9ad27296db306c75a8c2cca64de7e40305e1b13f810a50",
+      "bin": [
+        [
+          "glassalt-v0.2.1-x64.exe",
+          "glassalt"
+        ]
+      ]
+    }
+  },
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Istiak-ahamed/glassalt/releases/download/v$version/glassalt-v$version-x64.zip",
+        "bin": [
+          [
+            "glassalt-v$version-x64.exe",
+            "glassalt"
+          ]
+        ]
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}
