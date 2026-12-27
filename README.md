@@ -1,3 +1,7 @@
+<p>
+  <img src="assets/icon.svg" width="56" alt="glassalt icon" />
+</p>
+
 # glassalt
 
 **macOS-style `Alt+Tab` and `Alt+~` window switching for Windows 11 — one native Rust `.exe`.**
