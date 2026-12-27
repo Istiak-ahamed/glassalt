@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
-    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -59,6 +60,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, w};
 
+use crate::config::{self, Config, Theme};
 use crate::icons::IconBitmap;
 
 const DEFAULT_DPI: u32 = 96;
@@ -76,7 +78,6 @@ const TITLE_AREA_DIP: f32 = 26.0;
 const HINT_AREA_DIP: f32 = 18.0;
 const MIN_TILE_DIP: f32 = 52.0;
 const MAX_MONITOR_FRACTION: f32 = 0.86;
-const SHOW_CHIPS_BY_DEFAULT: bool = false;
 const BOTTOM_HINT: &str =
     "Tab cycle  ·  ~ windows  ·  ↓ expand  ·  W close  ·  Q quit  ·  Esc cancel";
 
@@ -370,6 +371,9 @@ impl GlassOverlay {
         selected_index: usize,
         show_tile_labels: bool,
     ) -> Result<(), String> {
+        let cfg = config::current();
+        apply_acrylic_backdrop_themed(self.hwnd.0, cfg.theme, cfg.clearness);
+
         let (work_rect, monitor_w) = active_monitor_work_area();
         let dpi = query_window_dpi(self.hwnd.0);
         let dpi_scale = (dpi as f32) / (DEFAULT_DPI as f32);
@@ -432,6 +436,8 @@ impl GlassOverlay {
         dpi: f32,
         show_tile_labels: bool,
     ) -> Result<(), String> {
+        let cfg = config::current();
+        let is_light = cfg.theme == Theme::Light;
         let ctx = &self.gfx.d2d_context;
 
         // SAFETY: Standard Direct2D BeginDraw/EndDraw + DXGI flip swap chain present + DComp commit.
@@ -440,7 +446,6 @@ impl GlassOverlay {
             ctx.BeginDraw();
 
             // Clear fully transparent so Windows 11 Acrylic blurs directly behind the glass.
-            // Never fill the whole client area with an opaque/semi-opaque gray brush.
             ctx.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -448,52 +453,65 @@ impl GlassOverlay {
                 a: 0.0,
             }));
 
-            let border_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
-                .map_err(|e| format!("border brush failed: {e}"))?;
-            let pill_fill = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
-                .map_err(|e| format!("pill fill brush failed: {e}"))?;
-            let pill_stroke = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.18), None)
-                .map_err(|e| format!("pill stroke brush failed: {e}"))?;
+            draw_liquid_glass_panel(ctx, layout.width_dip, layout.height_dip, 11.5, cfg)?;
+
             let placeholder_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.10), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.0, 0.0, 0.0, 0.08)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.10)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("placeholder brush failed: {e}"))?;
             let chip_fill = ctx
-                .CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.42), None)
+                .CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.44), None)
                 .map_err(|e| format!("chip fill brush failed: {e}"))?;
             let text_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.96), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.94)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.96)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("text brush failed: {e}"))?;
             let subtext_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.78), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.72)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.78)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("subtext brush failed: {e}"))?;
             let hint_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.44), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.50)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.46)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("hint brush failed: {e}"))?;
             let dot_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.80), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.10, 0.10, 0.16, 0.70)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.80)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("dot brush failed: {e}"))?;
 
-            // Crisp 1-DIP inner glass hairline border matching DWM rounded corners.
-            let inner = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: layout.width_dip - 0.5,
-                    bottom: layout.height_dip - 0.5,
-                },
-                radiusX: 11.5,
-                radiusY: 11.5,
-            };
-            ctx.DrawRoundedRectangle(&inner, &border_brush, 1.0, None);
-
-            // Soft frosted selection pill behind the active item.
+            // Lifted selection pill with matching directional specular rim.
             if let Some(pill) = layout.selected_pill {
-                let rr = rounded_rect(pill, 12.0);
-                ctx.FillRoundedRectangle(&rr, &pill_fill);
-                ctx.DrawRoundedRectangle(&rr, &pill_stroke, 1.0, None);
+                draw_specular_pill(ctx, pill, 12.0, cfg)?;
             }
 
             // Icon tiles, 1-9 chips, and window-count dots.
@@ -518,7 +536,7 @@ impl GlassOverlay {
                     }
                 }
 
-                if SHOW_CHIPS_BY_DEFAULT
+                if cfg.show_chips
                     && let (Some(digit), Some(chip_rect)) = (tile.chip_label, tile.chip_rect)
                 {
                     let chip_rr = rounded_rect(chip_rect, 5.0);
@@ -588,22 +606,24 @@ impl GlassOverlay {
                 );
             }
 
-            // Muted bottom hint bar.
-            let hint_u16: Vec<u16> = BOTTOM_HINT.encode_utf16().collect();
-            let hint_rect = D2D_RECT_F {
-                left: PAD_X_DIP,
-                top: layout.title_y_dip + layout.title_h_dip,
-                right: layout.width_dip - PAD_X_DIP,
-                bottom: layout.title_y_dip + layout.title_h_dip + HINT_AREA_DIP,
-            };
-            ctx.DrawText(
-                &hint_u16,
-                &self.gfx.hint_format,
-                &hint_rect,
-                &hint_brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-            );
+            // Muted bottom hint bar (respects live setting).
+            if cfg.show_hint {
+                let hint_u16: Vec<u16> = BOTTOM_HINT.encode_utf16().collect();
+                let hint_rect = D2D_RECT_F {
+                    left: PAD_X_DIP,
+                    top: layout.title_y_dip + layout.title_h_dip,
+                    right: layout.width_dip - PAD_X_DIP,
+                    bottom: layout.title_y_dip + layout.title_h_dip + HINT_AREA_DIP,
+                };
+                ctx.DrawText(
+                    &hint_u16,
+                    &self.gfx.hint_format,
+                    &hint_rect,
+                    &hint_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
 
             ctx.EndDraw(None, None)
                 .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
@@ -695,12 +715,244 @@ fn create_resident_hwnd() -> Result<HwndGuard, String> {
     }
 }
 
-/// Applies real dark-obsidian Acrylic blur to `hwnd`.
+/// Draws the multi-layer "Liquid Glass" surface sheen + directional specular rim
+/// shared by the switcher overlay, Welcome Card, and Settings Card.
 ///
-/// Uses `DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWCP_ROUND`, `DwmExtendFrameIntoClientArea(-1)`,
-/// and `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)` so blur stays active
-/// even on non-activating (`WS_EX_NOACTIVATE`) popups where DWM may fall back to flat gray.
+/// # Safety
+/// Must be called inside an active Direct2D `BeginDraw` / `EndDraw` bracket on `ctx`.
+pub unsafe fn draw_liquid_glass_panel(
+    ctx: &ID2D1DeviceContext,
+    width_dip: f32,
+    height_dip: f32,
+    radius: f32,
+    cfg: Config,
+) -> Result<(), String> {
+    let is_light = cfg.theme == Theme::Light;
+    let outer = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: width_dip - 0.5,
+            bottom: height_dip - 0.5,
+        },
+        radiusX: radius,
+        radiusY: radius,
+    };
+
+    unsafe {
+        // Subtle top-edge inner sheen fading out over the top ~28% of the glass panel.
+        let sheen_top_alpha = if is_light { 0.24 } else { 0.10 };
+        let sheen_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: rgba(1.0, 1.0, 1.0, sheen_top_alpha),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.28,
+                color: rgba(1.0, 1.0, 1.0, 0.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: rgba(1.0, 1.0, 1.0, 0.0),
+            },
+        ];
+        if let Ok(stop_col) =
+            windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::CreateGradientStopCollection(
+                ctx,
+                &sheen_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+        {
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { x: 0.0, y: 0.0 },
+                endPoint: windows_numerics::Vector2 {
+                    x: 0.0,
+                    y: height_dip,
+                },
+            };
+            if let Ok(sheen_brush) = ctx.CreateLinearGradientBrush(&props, None, &stop_col) {
+                ctx.FillRoundedRectangle(&outer, &sheen_brush);
+            }
+        }
+
+        // Directional specular rim stroke (top-left bright -> soft sides -> bottom-right bounce).
+        if cfg.specular_glow {
+            let rim_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgba(1.0, 1.0, 1.0, if is_light { 0.72 } else { 0.52 }),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: rgba(1.0, 1.0, 1.0, if is_light { 0.20 } else { 0.12 }),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(0.86, 0.84, 1.0, if is_light { 0.46 } else { 0.32 }),
+                },
+            ];
+            let stop_col =
+                windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::CreateGradientStopCollection(
+                    ctx,
+                    &rim_stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )
+                .map_err(|e| format!("rim stops failed: {e}"))?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: windows_numerics::Vector2 { x: 0.0, y: 0.0 },
+                endPoint: windows_numerics::Vector2 {
+                    x: width_dip,
+                    y: height_dip,
+                },
+            };
+            let rim_brush = ctx
+                .CreateLinearGradientBrush(&props, None, &stop_col)
+                .map_err(|e| format!("rim brush failed: {e}"))?;
+            ctx.DrawRoundedRectangle(&outer, &rim_brush, 1.0, None);
+        } else {
+            let flat = ctx
+                .CreateSolidColorBrush(
+                    &rgba(1.0, 1.0, 1.0, if is_light { 0.32 } else { 0.14 }),
+                    None,
+                )
+                .map_err(|e| format!("flat rim brush failed: {e}"))?;
+            ctx.DrawRoundedRectangle(&outer, &flat, 1.0, None);
+        }
+    }
+
+    Ok(())
+}
+
+/// Draws a lifted pill with a directional specular rim (used for selection & toggles).
+///
+/// # Safety
+/// Must be called inside an active Direct2D `BeginDraw` / `EndDraw` bracket on `ctx`.
+pub unsafe fn draw_specular_pill(
+    ctx: &ID2D1DeviceContext,
+    rect: RectF,
+    radius: f32,
+    cfg: Config,
+) -> Result<(), String> {
+    let is_light = cfg.theme == Theme::Light;
+    let rr = rounded_rect(rect, radius);
+    unsafe {
+        let fill = ctx
+            .CreateSolidColorBrush(
+                &if is_light {
+                    rgba(1.0, 1.0, 1.0, 0.38)
+                } else {
+                    rgba(1.0, 1.0, 1.0, 0.14)
+                },
+                None,
+            )
+            .map_err(|e| format!("pill fill failed: {e}"))?;
+        ctx.FillRoundedRectangle(&rr, &fill);
+
+        if cfg.specular_glow {
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgba(1.0, 1.0, 1.0, if is_light { 0.78 } else { 0.48 }),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.5,
+                    color: rgba(1.0, 1.0, 1.0, if is_light { 0.22 } else { 0.12 }),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(0.86, 0.84, 1.0, if is_light { 0.44 } else { 0.28 }),
+                },
+            ];
+            if let Ok(stop_col) =
+                windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::CreateGradientStopCollection(
+                    ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )
+            {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: windows_numerics::Vector2 {
+                        x: rect.x,
+                        y: rect.y,
+                    },
+                    endPoint: windows_numerics::Vector2 {
+                        x: rect.x + rect.w,
+                        y: rect.y + rect.h,
+                    },
+                };
+                if let Ok(stroke) = ctx.CreateLinearGradientBrush(&props, None, &stop_col) {
+                    ctx.DrawRoundedRectangle(&rr, &stroke, 1.0, None);
+                }
+            }
+        } else {
+            let stroke = ctx
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.18), None)
+                .map_err(|e| format!("pill stroke failed: {e}"))?;
+            ctx.DrawRoundedRectangle(&rr, &stroke, 1.0, None);
+        }
+    }
+    Ok(())
+}
+
+/// Draws the crisp overlapping frosted glass panes brand mark inside dialog headers.
+///
+/// # Safety
+/// Must be called inside an active Direct2D `BeginDraw` / `EndDraw` bracket on `ctx`.
+pub unsafe fn draw_brand_mark(ctx: &ID2D1DeviceContext, x: f32, y: f32, size: f32) {
+    let s = size / 32.0;
+    unsafe {
+        let back_fill = ctx.CreateSolidColorBrush(&rgba(0.72, 0.67, 1.0, 0.30), None);
+        let back_stroke = ctx.CreateSolidColorBrush(&rgba(0.85, 0.82, 1.0, 0.38), None);
+        let front_fill = ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.42), None);
+        let front_stroke = ctx.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.72), None);
+
+        let back = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x + 2.0 * s,
+                top: y + 4.0 * s,
+                right: x + 21.0 * s,
+                bottom: y + 19.0 * s,
+            },
+            radiusX: 4.5 * s,
+            radiusY: 4.5 * s,
+        };
+        let front = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x + 11.0 * s,
+                top: y + 13.0 * s,
+                right: x + 30.0 * s,
+                bottom: y + 28.0 * s,
+            },
+            radiusX: 4.5 * s,
+            radiusY: 4.5 * s,
+        };
+
+        if let Ok(b) = back_fill {
+            ctx.FillRoundedRectangle(&back, &b);
+        }
+        if let Ok(b) = back_stroke {
+            ctx.DrawRoundedRectangle(&back, &b, 1.0, None);
+        }
+        if let Ok(f) = front_fill {
+            ctx.FillRoundedRectangle(&front, &f);
+        }
+        if let Ok(f) = front_stroke {
+            ctx.DrawRoundedRectangle(&front, &f, 1.0, None);
+        }
+    }
+}
+
+/// Applies real Acrylic blur to `hwnd` using the active theme & clearness settings.
 pub fn apply_acrylic_backdrop(hwnd: HWND) {
+    let cfg = config::current();
+    apply_acrylic_backdrop_themed(hwnd, cfg.theme, cfg.clearness);
+}
+
+/// Applies real Acrylic blur to `hwnd` with an explicit theme and clearness level.
+pub fn apply_acrylic_backdrop_themed(hwnd: HWND, theme: Theme, clearness: config::Clearness) {
     #[repr(C)]
     struct AccentPolicy {
         accent_state: u32,
@@ -721,12 +973,11 @@ pub fn apply_acrylic_backdrop(hwnd: HWND) {
 
     const WCA_ACCENT_POLICY: u32 = 19;
     const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-    // ABGR byte order: ~16% alpha (0x28) dark obsidian (#16161A) for crisp glass clarity.
-    const ACRYLIC_TINT_ABGR: u32 = 0x281A_1616;
+    let tint_abgr = clearness.accent_abgr(theme);
 
-    // SAFETY: Standard DWM + documented/widely-used Win11 composition attribute calls.
+    // SAFETY: Standard DWM + Win11 composition attribute calls.
     unsafe {
-        let dark = windows::core::BOOL(1);
+        let dark = windows::core::BOOL(i32::from(theme == Theme::Dark));
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -760,8 +1011,8 @@ pub fn apply_acrylic_backdrop(hwnd: HWND) {
             let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
             let mut accent = AccentPolicy {
                 accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                accent_flags: 2, // Draw all borders transparently with rounded clip.
-                gradient_color: ACRYLIC_TINT_ABGR,
+                accent_flags: 2,
+                gradient_color: tint_abgr,
                 animation_id: 0,
             };
             let mut data = WindowCompositionAttribData {
