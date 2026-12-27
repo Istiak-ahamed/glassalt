@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a bug or visual glitch in glassalt
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `glassalt.exe --try`
+        2. Hold Alt, tap Tab, then ~
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `glassalt.exe --doctor`
+      render: text
+      placeholder: Paste the output of `glassalt.exe --doctor` here
+  - type: input
+    id: version
+    attributes:
+      label: glassalt version
+      placeholder: e.g. v0.2.1
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Monitor & DPI setup
+      placeholder: e.g. 1080p @ 100% + 4K @ 150%
