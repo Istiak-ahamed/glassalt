@@ -23,10 +23,11 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW,
+    CHILDID_SELF, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
@@ -165,6 +166,36 @@ impl WindowIndex {
         Some(self.entries.remove(pos))
     }
 
+    /// Prunes destroyed/ineligible windows via `IsWindow` + top-level sync while
+    /// preserving the existing MRU order for surviving windows.
+    pub fn refresh_from_os(&mut self) {
+        let vdm = create_virtual_desktop_manager();
+        let fresh = enumerate_windows(self.only_current_desktop, vdm.as_ref());
+        let fresh_by_hwnd: HashMap<isize, WindowEntry> =
+            fresh.iter().cloned().map(|e| (e.hwnd, e)).collect();
+
+        // Keep surviving windows in existing MRU order with updated metadata.
+        let mut merged = Vec::with_capacity(fresh.len());
+        let mut seen = std::collections::HashSet::with_capacity(fresh.len());
+        for existing in &self.entries {
+            // SAFETY: Fast liveness check before retaining an existing HWND.
+            let alive = unsafe { IsWindow(Some(HWND(existing.hwnd as *mut _))).as_bool() };
+            if alive && let Some(updated) = fresh_by_hwnd.get(&existing.hwnd) {
+                merged.push(updated.clone());
+                seen.insert(existing.hwnd);
+            }
+        }
+
+        // Append any newly discovered eligible windows not yet in MRU order.
+        for entry in fresh {
+            if seen.insert(entry.hwnd) {
+                merged.push(entry);
+            }
+        }
+
+        self.entries = merged;
+    }
+
     /// Replaces the current snapshot (used by startup `EnumWindows` seeding).
     pub fn replace_all(&mut self, entries: Vec<WindowEntry>) {
         self.entries = entries;
@@ -281,8 +312,9 @@ impl WindowTracker {
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
         ];
 
@@ -518,7 +550,7 @@ unsafe extern "system" fn win_event_proc(
                 idx.remove(hwnd_key);
             }
         }
-        EVENT_OBJECT_CREATE => {
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW => {
             let only_current = shared
                 .lock()
                 .map(|idx| idx.only_current_desktop())
@@ -529,6 +561,24 @@ unsafe extern "system" fn win_event_proc(
                 if let Ok(mut idx) = shared.lock() {
                     idx.upsert(entry, false);
                 }
+            }
+        }
+        EVENT_OBJECT_HIDE => {
+            if let Ok(mut idx) = shared.lock() {
+                idx.remove(hwnd_key);
+            }
+        }
+        EVENT_SYSTEM_MINIMIZESTART => {
+            // Keep minimized windows tracked if still eligible; remove if closed/cloaked.
+            let only_current = shared
+                .lock()
+                .map(|idx| idx.only_current_desktop())
+                .unwrap_or(true);
+            let vdm = create_virtual_desktop_manager();
+            if !is_window_eligible(hwnd, only_current, vdm.as_ref())
+                && let Ok(mut idx) = shared.lock()
+            {
+                idx.remove(hwnd_key);
             }
         }
         EVENT_OBJECT_NAMECHANGE => {

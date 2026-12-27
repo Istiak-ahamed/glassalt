@@ -449,7 +449,7 @@ impl GlassOverlay {
             }));
 
             let border_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
                 .map_err(|e| format!("border brush failed: {e}"))?;
             let pill_fill = ctx
                 .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
@@ -721,8 +721,8 @@ pub fn apply_acrylic_backdrop(hwnd: HWND) {
 
     const WCA_ACCENT_POLICY: u32 = 19;
     const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-    // ABGR byte order: ~40% alpha (0x66) dark obsidian (#16161A).
-    const ACRYLIC_TINT_ABGR: u32 = 0x661A_1616;
+    // ABGR byte order: ~16% alpha (0x28) dark obsidian (#16161A) for crisp glass clarity.
+    const ACRYLIC_TINT_ABGR: u32 = 0x281A_1616;
 
     // SAFETY: Standard DWM + documented/widely-used Win11 composition attribute calls.
     unsafe {
