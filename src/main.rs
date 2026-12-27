@@ -6,6 +6,7 @@
 
 mod hook;
 mod icons;
+mod overlay;
 mod state;
 mod windows;
 
