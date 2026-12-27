@@ -4,6 +4,9 @@
 //! Day 2 will add the dedicated `WH_KEYBOARD_LL` hook thread and atomic
 //! `Idle <-> AppCycle <-> WindowCycle` state machine.
 
+mod hook;
+mod state;
+
 use std::env;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +39,12 @@ where
 }
 
 fn main() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        hook::HookHandle::request_reset();
+        default_hook(info);
+    }));
+
     let mode = match parse_args(env::args()) {
         Ok(m) => m,
         Err(err) => {
