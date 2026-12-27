@@ -5,6 +5,7 @@
 //! `Idle <-> AppCycle <-> WindowCycle` state machine.
 
 mod hook;
+mod icons;
 mod state;
 mod windows;
 
