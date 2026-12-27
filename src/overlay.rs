@@ -28,7 +28,8 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dwm::{
@@ -64,16 +65,20 @@ const DEFAULT_DPI: u32 = 96;
 const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Acrylic transient backdrop (Windows 11 Build 22621+)
 const MAX_DOTS: usize = 5;
 
-const BASE_TILE_DIP: f32 = 84.0;
+const BASE_TILE_DIP: f32 = 88.0;
 const BASE_ICON_DIP: f32 = 56.0;
-const BASE_GAP_DIP: f32 = 10.0;
-const PAD_X_DIP: f32 = 20.0;
-const PAD_TOP_DIP: f32 = 18.0;
-const PAD_BOTTOM_DIP: f32 = 16.0;
-const DOT_ROW_DIP: f32 = 10.0;
-const TITLE_AREA_DIP: f32 = 28.0;
-const MIN_TILE_DIP: f32 = 48.0;
+const BASE_GAP_DIP: f32 = 12.0;
+const PAD_X_DIP: f32 = 24.0;
+const PAD_TOP_DIP: f32 = 20.0;
+const PAD_BOTTOM_DIP: f32 = 12.0;
+const DOT_ROW_DIP: f32 = 12.0;
+const TITLE_AREA_DIP: f32 = 26.0;
+const HINT_AREA_DIP: f32 = 18.0;
+const MIN_TILE_DIP: f32 = 52.0;
 const MAX_MONITOR_FRACTION: f32 = 0.86;
+const SHOW_CHIPS_BY_DEFAULT: bool = false;
+const BOTTOM_HINT: &str =
+    "Tab cycle  ·  ~ windows  ·  ↓ expand  ·  W close  ·  Q quit  ·  Esc cancel";
 
 static LAST_DPI: AtomicU32 = AtomicU32::new(DEFAULT_DPI);
 static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
@@ -145,7 +150,12 @@ pub fn compute_strip_layout(input: StripInput<'_>) -> StripLayout {
 
     if input.item_count == 0 {
         let w_dip = PAD_X_DIP * 2.0 + BASE_TILE_DIP;
-        let h_dip = PAD_TOP_DIP + BASE_TILE_DIP + DOT_ROW_DIP + TITLE_AREA_DIP + PAD_BOTTOM_DIP;
+        let h_dip = PAD_TOP_DIP
+            + BASE_TILE_DIP
+            + DOT_ROW_DIP
+            + TITLE_AREA_DIP
+            + HINT_AREA_DIP
+            + PAD_BOTTOM_DIP;
         return StripLayout {
             width_dip: w_dip,
             height_dip: h_dip,
@@ -176,7 +186,8 @@ pub fn compute_strip_layout(input: StripInput<'_>) -> StripLayout {
 
     let icon_size_dip = (tile_size_dip * (BASE_ICON_DIP / BASE_TILE_DIP)).max(28.0);
     let width_dip = (PAD_X_DIP * 2.0 + gaps_total + tile_size_dip * (n as f32)).min(max_strip_dip);
-    let height_dip = PAD_TOP_DIP + tile_size_dip + DOT_ROW_DIP + TITLE_AREA_DIP + PAD_BOTTOM_DIP;
+    let height_dip =
+        PAD_TOP_DIP + tile_size_dip + DOT_ROW_DIP + TITLE_AREA_DIP + HINT_AREA_DIP + PAD_BOTTOM_DIP;
 
     let mut tiles = Vec::with_capacity(n);
     for i in 0..n {
@@ -307,6 +318,7 @@ struct DeviceResources {
     target_bitmap: Option<ID2D1Bitmap1>,
     title_format: IDWriteTextFormat,
     chip_format: IDWriteTextFormat,
+    hint_format: IDWriteTextFormat,
     width_px: u32,
     height_px: u32,
 }
@@ -323,7 +335,7 @@ impl GlassOverlay {
     #[allow(dead_code)]
     pub fn create() -> Result<Self, String> {
         let hwnd = create_resident_hwnd()?;
-        apply_win11_acrylic(hwnd.0);
+        apply_acrylic_backdrop(hwnd.0);
 
         let initial_dpi = query_window_dpi(hwnd.0);
         LAST_DPI.store(initial_dpi, Ordering::Release);
@@ -427,7 +439,8 @@ impl GlassOverlay {
             ctx.SetDpi(dpi, dpi);
             ctx.BeginDraw();
 
-            // Clear fully transparent so Windows 11 DWM Acrylic blurs directly behind the surface.
+            // Clear fully transparent so Windows 11 Acrylic blurs directly behind the glass.
+            // Never fill the whole client area with an opaque/semi-opaque gray brush.
             ctx.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -435,35 +448,35 @@ impl GlassOverlay {
                 a: 0.0,
             }));
 
-            let surface_tint = ctx
-                .CreateSolidColorBrush(&rgba(0.10, 0.10, 0.12, 0.30), None)
-                .map_err(|e| format!("surface tint brush failed: {e}"))?;
             let border_brush = ctx
                 .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
                 .map_err(|e| format!("border brush failed: {e}"))?;
             let pill_fill = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.15), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
                 .map_err(|e| format!("pill fill brush failed: {e}"))?;
             let pill_stroke = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.22), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.18), None)
                 .map_err(|e| format!("pill stroke brush failed: {e}"))?;
             let placeholder_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.10), None)
                 .map_err(|e| format!("placeholder brush failed: {e}"))?;
             let chip_fill = ctx
                 .CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.42), None)
                 .map_err(|e| format!("chip fill brush failed: {e}"))?;
             let text_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.94), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.96), None)
                 .map_err(|e| format!("text brush failed: {e}"))?;
             let subtext_brush = ctx
                 .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.78), None)
                 .map_err(|e| format!("subtext brush failed: {e}"))?;
+            let hint_brush = ctx
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.44), None)
+                .map_err(|e| format!("hint brush failed: {e}"))?;
             let dot_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.78), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.80), None)
                 .map_err(|e| format!("dot brush failed: {e}"))?;
 
-            // Subtle translucent dark tint + crisp 1-DIP inner glass border.
+            // Crisp 1-DIP inner glass hairline border matching DWM rounded corners.
             let inner = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -474,7 +487,6 @@ impl GlassOverlay {
                 radiusX: 11.5,
                 radiusY: 11.5,
             };
-            ctx.FillRoundedRectangle(&inner, &surface_tint);
             ctx.DrawRoundedRectangle(&inner, &border_brush, 1.0, None);
 
             // Soft frosted selection pill behind the active item.
@@ -506,7 +518,9 @@ impl GlassOverlay {
                     }
                 }
 
-                if let (Some(digit), Some(chip_rect)) = (tile.chip_label, tile.chip_rect) {
+                if SHOW_CHIPS_BY_DEFAULT
+                    && let (Some(digit), Some(chip_rect)) = (tile.chip_label, tile.chip_rect)
+                {
                     let chip_rr = rounded_rect(chip_rect, 5.0);
                     ctx.FillRoundedRectangle(&chip_rr, &chip_fill);
                     let label = digit.to_string();
@@ -573,6 +587,23 @@ impl GlassOverlay {
                     windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
+
+            // Muted bottom hint bar.
+            let hint_u16: Vec<u16> = BOTTOM_HINT.encode_utf16().collect();
+            let hint_rect = D2D_RECT_F {
+                left: PAD_X_DIP,
+                top: layout.title_y_dip + layout.title_h_dip,
+                right: layout.width_dip - PAD_X_DIP,
+                bottom: layout.title_y_dip + layout.title_h_dip + HINT_AREA_DIP,
+            };
+            ctx.DrawText(
+                &hint_u16,
+                &self.gfx.hint_format,
+                &hint_rect,
+                &hint_brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
 
             ctx.EndDraw(None, None)
                 .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
@@ -664,9 +695,36 @@ fn create_resident_hwnd() -> Result<HwndGuard, String> {
     }
 }
 
-fn apply_win11_acrylic(hwnd: HWND) {
-    // SAFETY: Opting into Windows 11 dark Acrylic backdrop and rounded corners.
-    // Fails silently on older OS builds without crashing.
+/// Applies real dark-obsidian Acrylic blur to `hwnd`.
+///
+/// Uses `DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWCP_ROUND`, `DwmExtendFrameIntoClientArea(-1)`,
+/// and `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)` so blur stays active
+/// even on non-activating (`WS_EX_NOACTIVATE`) popups where DWM may fall back to flat gray.
+pub fn apply_acrylic_backdrop(hwnd: HWND) {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut std::ffi::c_void,
+        cb_data: usize,
+    }
+
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    // ABGR byte order: ~40% alpha (0x66) dark obsidian (#16161A).
+    const ACRYLIC_TINT_ABGR: u32 = 0x661A_1616;
+
+    // SAFETY: Standard DWM + documented/widely-used Win11 composition attribute calls.
     unsafe {
         let dark = windows::core::BOOL(1);
         let _ = DwmSetWindowAttribute(
@@ -674,14 +732,6 @@ fn apply_win11_acrylic(hwnd: HWND) {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&raw const dark).cast(),
             size_of::<windows::core::BOOL>() as u32,
-        );
-
-        let backdrop = DWM_SYSTEMBACKDROP_TYPE(DWMSBT_TRANSIENTWINDOW);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&raw const backdrop).cast(),
-            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
 
         let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
@@ -699,6 +749,38 @@ fn apply_win11_acrylic(hwnd: HWND) {
             cyBottomHeight: -1,
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        let mut applied_accent = false;
+        if let Ok(user32) = GetModuleHandleW(w!("user32.dll"))
+            && let Some(proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
+                user32,
+                windows::core::s!("SetWindowCompositionAttribute"),
+            )
+        {
+            let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+            let mut accent = AccentPolicy {
+                accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                accent_flags: 2, // Draw all borders transparently with rounded clip.
+                gradient_color: ACRYLIC_TINT_ABGR,
+                animation_id: 0,
+            };
+            let mut data = WindowCompositionAttribData {
+                attrib: WCA_ACCENT_POLICY,
+                pv_data: (&raw mut accent).cast(),
+                cb_data: size_of::<AccentPolicy>(),
+            };
+            applied_accent = set_wca(hwnd, &raw mut data) != 0;
+        }
+
+        if !applied_accent {
+            let backdrop = DWM_SYSTEMBACKDROP_TYPE(DWMSBT_TRANSIENTWINDOW);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&raw const backdrop).cast(),
+                size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            );
+        }
     }
 }
 
@@ -798,26 +880,35 @@ fn init_device_resources(
 
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
             .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
-        let font_name = HSTRING::from("Segoe UI Variable Text");
+        let font_display = HSTRING::from("Segoe UI Variable Display");
+        let font_text = HSTRING::from("Segoe UI Variable Text");
         let locale = HSTRING::from("en-us");
 
         let title_format = dwrite
             .CreateTextFormat(
-                &font_name,
+                &font_display,
                 None,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                13.0,
+                14.0,
                 &locale,
             )
             .map_err(|e| format!("CreateTextFormat(title) failed: {e}"))?;
         let _ = title_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = title_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if let Ok(ellipsis) = dwrite.CreateEllipsisTrimmingSign(&title_format) {
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = title_format.SetTrimming(&trimming, Some(&ellipsis));
+        }
 
         let chip_format = dwrite
             .CreateTextFormat(
-                &font_name,
+                &font_text,
                 None,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -829,6 +920,20 @@ fn init_device_resources(
         let _ = chip_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = chip_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
+        let hint_format = dwrite
+            .CreateTextFormat(
+                &font_text,
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                10.5,
+                &locale,
+            )
+            .map_err(|e| format!("CreateTextFormat(hint) failed: {e}"))?;
+        let _ = hint_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = hint_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
         Ok(DeviceResources {
             _d3d_device: d3d_device,
             dcomp_device,
@@ -839,6 +944,7 @@ fn init_device_resources(
             target_bitmap: Some(target_bitmap),
             title_format,
             chip_format,
+            hint_format,
             width_px,
             height_px,
         })
