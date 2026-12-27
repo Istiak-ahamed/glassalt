@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a focused improvement for glassalt
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or friction
+      description: What Windows 11 window-switching pain does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Keep in mind glassalt's goals (< 3 MB, < 5 ms, zero telemetry/bloat).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional notes on existing tools or workarounds.
