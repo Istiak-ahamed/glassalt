@@ -52,17 +52,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{HSTRING, Interface, w};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
 
+use crate::config::{self, Theme};
 use crate::hook::HookHandle;
-use crate::overlay::apply_acrylic_backdrop;
+use crate::overlay::{
+    RectF, apply_acrylic_backdrop, draw_brand_mark, draw_liquid_glass_panel, draw_specular_pill,
+};
+use crate::settings;
 
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const TRAY_ICON_ID: u32 = 1;
 
 const CMD_TOGGLE_PAUSE: u32 = 1001;
-const CMD_WELCOME: u32 = 1002;
-const CMD_EXIT: u32 = 1003;
+const CMD_SETTINGS: u32 = 1002;
+const CMD_WELCOME: u32 = 1003;
+const CMD_EXIT: u32 = 1004;
 
 const CARD_W_DIP: f32 = 420.0;
 const CARD_H_DIP: f32 = 304.0;
@@ -121,7 +126,12 @@ impl TrayIcon {
             )
             .map_err(|e| format!("CreateWindowExW(tray) failed: {e}"))?;
 
-            let icon: HICON = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+            let icon: HICON = LoadIconW(
+                Some(hinstance.into()),
+                PCWSTR(std::ptr::without_provenance(1)),
+            )
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default();
             let mut nid = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: hwnd,
@@ -382,60 +392,83 @@ impl WelcomeResources {
     }
 
     fn draw(&self, dpi: f32, hovered: bool) -> Result<(), String> {
+        let cfg = config::current();
+        let is_light = cfg.theme == Theme::Light;
         let ctx = &self.ctx;
         // SAFETY: Valid D2D/DXGI/DComp resources retained on `self`.
         unsafe {
             ctx.SetDpi(dpi, dpi);
 
             let border = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.0, 0.0, 0.0, 0.14)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.16)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("border brush: {e}"))?;
             let pill = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.0, 0.0, 0.0, 0.08)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.14)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("pill brush: {e}"))?;
-            let btn_alpha = if hovered { 0.28 } else { 0.18 };
-            let btn_fill = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, btn_alpha), None)
-                .map_err(|e| format!("button brush: {e}"))?;
             let white = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.95), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.95)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.95)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("white brush: {e}"))?;
             let muted = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.68), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.66)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.68)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("muted brush: {e}"))?;
             let faint = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.48), None)
+                .CreateSolidColorBrush(
+                    &if is_light {
+                        rgba(0.08, 0.08, 0.12, 0.48)
+                    } else {
+                        rgba(1.0, 1.0, 1.0, 0.48)
+                    },
+                    None,
+                )
                 .map_err(|e| format!("faint brush: {e}"))?;
 
             ctx.BeginDraw();
             ctx.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
 
-            // Crisp 1-DIP inner hairline border.
-            let card = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: CARD_W_DIP - 0.5,
-                    bottom: CARD_H_DIP - 0.5,
-                },
-                radiusX: 11.5,
-                radiusY: 11.5,
-            };
-            ctx.DrawRoundedRectangle(&card, &border, 1.0, None);
+            draw_liquid_glass_panel(ctx, CARD_W_DIP, CARD_H_DIP, 11.5, cfg)?;
+            draw_brand_mark(ctx, 26.0, 23.0, 28.0);
 
             // Header: `glassalt` + muted version pill.
             let title_u16: Vec<u16> = "glassalt".encode_utf16().collect();
             ctx.DrawText(
                 &title_u16,
                 &self.title_fmt,
-                &rect(28.0, 22.0, 110.0, 32.0),
+                &rect(62.0, 22.0, 110.0, 32.0),
                 &white,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
 
             let ver_pill = D2D1_ROUNDED_RECT {
-                rect: rect(120.0, 28.0, 52.0, 22.0),
+                rect: rect(154.0, 28.0, 52.0, 22.0),
                 radiusX: 11.0,
                 radiusY: 11.0,
             };
@@ -508,19 +541,30 @@ impl WelcomeResources {
                 );
             }
 
-            // Primary rounded `Got it` button.
-            let btn = D2D1_ROUNDED_RECT {
-                rect: rect(BTN_X_DIP, BTN_Y_DIP, BTN_W_DIP, BTN_H_DIP),
-                radiusX: 10.0,
-                radiusY: 10.0,
+            // Primary rounded `Got it` button with specular rim + hover highlight.
+            let btn_rect = RectF {
+                x: BTN_X_DIP,
+                y: BTN_Y_DIP,
+                w: BTN_W_DIP,
+                h: BTN_H_DIP,
             };
-            ctx.FillRoundedRectangle(&btn, &btn_fill);
-            ctx.DrawRoundedRectangle(&btn, &border, 1.0, None);
+            draw_specular_pill(ctx, btn_rect, 10.0, cfg)?;
+            if hovered {
+                let hover_fill = ctx
+                    .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)
+                    .map_err(|e| format!("hover brush: {e}"))?;
+                let btn_rr = D2D1_ROUNDED_RECT {
+                    rect: rect(BTN_X_DIP, BTN_Y_DIP, BTN_W_DIP, BTN_H_DIP),
+                    radiusX: 10.0,
+                    radiusY: 10.0,
+                };
+                ctx.FillRoundedRectangle(&btn_rr, &hover_fill);
+            }
             let btn_u16: Vec<u16> = "Got it".encode_utf16().collect();
             ctx.DrawText(
                 &btn_u16,
                 &self.center_fmt,
-                &btn.rect,
+                &rect(BTN_X_DIP, BTN_Y_DIP, BTN_W_DIP, BTN_H_DIP),
                 &white,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
@@ -754,6 +798,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     unsafe {
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &header);
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PAUSE as usize, pause_label);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, w!("Settings…"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -780,6 +825,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
         match cmd.0 as u32 {
             CMD_TOGGLE_PAUSE => {
                 HookHandle::set_paused(!HookHandle::is_paused());
+            }
+            CMD_SETTINGS => {
+                settings::show_settings_dialog();
             }
             CMD_WELCOME => {
                 show_welcome_dialog();

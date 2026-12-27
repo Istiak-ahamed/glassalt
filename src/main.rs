@@ -4,9 +4,11 @@
 
 mod actions;
 mod bench;
+mod config;
 mod hook;
 mod icons;
 mod overlay;
+mod settings;
 mod state;
 mod tray;
 mod windows;
