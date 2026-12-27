@@ -33,8 +33,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -347,6 +347,17 @@ impl GlassOverlay {
         items: &[OverlayItem],
         selected_index: usize,
     ) -> Result<(), String> {
+        self.render_and_show_with_labels(items, selected_index, false)
+    }
+
+    /// Renders `items` with optional per-tile window labels (used in `WindowCycle`).
+    #[allow(dead_code)]
+    pub fn render_and_show_with_labels(
+        &mut self,
+        items: &[OverlayItem],
+        selected_index: usize,
+        show_tile_labels: bool,
+    ) -> Result<(), String> {
         let (work_rect, monitor_w) = active_monitor_work_area();
         let dpi = query_window_dpi(self.hwnd.0);
         let dpi_scale = (dpi as f32) / (DEFAULT_DPI as f32);
@@ -373,7 +384,7 @@ impl GlassOverlay {
             layout.height_px,
         );
 
-        self.draw_frame(&layout, items, selected_index, dpi as f32)?;
+        self.draw_frame(&layout, items, selected_index, dpi as f32, show_tile_labels)?;
 
         // SAFETY: Repositioning without stealing focus or activating the overlay.
         unsafe {
@@ -407,6 +418,7 @@ impl GlassOverlay {
         items: &[OverlayItem],
         selected_index: usize,
         dpi: f32,
+        show_tile_labels: bool,
     ) -> Result<(), String> {
         let ctx = &self.gfx.d2d_context;
 
@@ -415,25 +427,28 @@ impl GlassOverlay {
             ctx.SetDpi(dpi, dpi);
             ctx.BeginDraw();
 
-            // Subtle dark translucent tint so Windows 11 Acrylic backdrop stays legible.
+            // Clear fully transparent so Windows 11 DWM Acrylic blurs directly behind the surface.
             ctx.Clear(Some(&D2D1_COLOR_F {
-                r: 0.08,
-                g: 0.09,
-                b: 0.11,
-                a: 0.42,
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
             }));
 
+            let surface_tint = ctx
+                .CreateSolidColorBrush(&rgba(0.10, 0.10, 0.12, 0.30), None)
+                .map_err(|e| format!("surface tint brush failed: {e}"))?;
             let border_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.14), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
                 .map_err(|e| format!("border brush failed: {e}"))?;
             let pill_fill = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.16), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.15), None)
                 .map_err(|e| format!("pill fill brush failed: {e}"))?;
             let pill_stroke = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.24), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.22), None)
                 .map_err(|e| format!("pill stroke brush failed: {e}"))?;
             let placeholder_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.10), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.12), None)
                 .map_err(|e| format!("placeholder brush failed: {e}"))?;
             let chip_fill = ctx
                 .CreateSolidColorBrush(&rgba(0.0, 0.0, 0.0, 0.42), None)
@@ -441,11 +456,14 @@ impl GlassOverlay {
             let text_brush = ctx
                 .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.94), None)
                 .map_err(|e| format!("text brush failed: {e}"))?;
+            let subtext_brush = ctx
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.78), None)
+                .map_err(|e| format!("subtext brush failed: {e}"))?;
             let dot_brush = ctx
-                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.72), None)
+                .CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 0.78), None)
                 .map_err(|e| format!("dot brush failed: {e}"))?;
 
-            // Crisp 1-DIP inner stroke around the rounded glass surface.
+            // Subtle translucent dark tint + crisp 1-DIP inner glass border.
             let inner = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -456,6 +474,7 @@ impl GlassOverlay {
                 radiusX: 11.5,
                 radiusY: 11.5,
             };
+            ctx.FillRoundedRectangle(&inner, &surface_tint);
             ctx.DrawRoundedRectangle(&inner, &border_brush, 1.0, None);
 
             // Soft frosted selection pill behind the active item.
@@ -509,6 +528,28 @@ impl GlassOverlay {
                         radiusY: 2.0,
                     };
                     ctx.FillEllipse(&ellipse, &dot_brush);
+                }
+
+                if show_tile_labels
+                    && let Some(item) = items.get(i)
+                    && !item.title.is_empty()
+                {
+                    let short: String = item.title.chars().take(12).collect();
+                    let short_u16: Vec<u16> = short.encode_utf16().collect();
+                    let label_rect = D2D_RECT_F {
+                        left: tile.pill_rect.x - 2.0,
+                        top: tile.pill_rect.y + tile.pill_rect.h - 1.0,
+                        right: tile.pill_rect.x + tile.pill_rect.w + 2.0,
+                        bottom: tile.pill_rect.y + tile.pill_rect.h + 13.0,
+                    };
+                    ctx.DrawText(
+                        &short_u16,
+                        &self.gfx.chip_format,
+                        &label_rect,
+                        &subtext_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
             }
 
@@ -624,9 +665,17 @@ fn create_resident_hwnd() -> Result<HwndGuard, String> {
 }
 
 fn apply_win11_acrylic(hwnd: HWND) {
-    // SAFETY: Opting into Windows 11 Acrylic backdrop and rounded corners.
+    // SAFETY: Opting into Windows 11 dark Acrylic backdrop and rounded corners.
     // Fails silently on older OS builds without crashing.
     unsafe {
+        let dark = windows::core::BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of::<windows::core::BOOL>() as u32,
+        );
+
         let backdrop = DWM_SYSTEMBACKDROP_TYPE(DWMSBT_TRANSIENTWINDOW);
         let _ = DwmSetWindowAttribute(
             hwnd,

@@ -13,16 +13,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
-use windows::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, PostMessageW, SM_CMONITORS, SW_RESTORE,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GWL_STYLE, GetClassNameW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, PostMessageW, SM_CMONITORS, SW_RESTORE,
     SetForegroundWindow, ShowWindow, WM_CLOSE, WS_CAPTION, WS_THICKFRAME,
 };
 
@@ -152,43 +151,76 @@ pub fn quit_app_group(group: &AppGroup) -> usize {
     posted
 }
 
-/// Restores (if minimized) and activates `hwnd`.
+/// Restores (if minimized) and activates `hwnd`, bypassing Windows' foreground
+/// lock via a brief `AttachThreadInput` handshake when permitted by UIPI.
 pub fn focus_window(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
     let target = HWND(hwnd as *mut _);
-    // SAFETY: Restoring a minimized window before requesting foreground activation.
+    // SAFETY: Restoring, temporarily attaching thread input, activating, and detaching immediately.
     unsafe {
         if IsIconic(target).as_bool() {
             let _ = ShowWindow(target, SW_RESTORE);
         }
-        SetForegroundWindow(target).as_bool()
+
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+
+        let our_tid = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_tid = if fg.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let target_tid = GetWindowThreadProcessId(target, None);
+
+        let attached_fg =
+            fg_tid != 0 && fg_tid != our_tid && AttachThreadInput(our_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != our_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(our_tid, target_tid, true).as_bool();
+
+        let _ = BringWindowToTop(target);
+        let ok = SetForegroundWindow(target).as_bool();
+
+        if attached_target {
+            let _ = AttachThreadInput(our_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(our_tid, fg_tid, false);
+        }
+
+        ok
     }
 }
 
 /// Checks live Windows state to decide whether `Alt+Tab` should bypass `glassalt`.
+///
+/// Intentionally bypasses only on true exclusive Direct3D fullscreen
+/// (`QUNS_RUNNING_D3D_FULL_SCREEN`) or blacklisted apps/shell classes so screen
+/// recorders, capture overlays, and `QUNS_BUSY` never cause false-positive skips.
 #[must_use]
 pub fn should_bypass_foreground() -> bool {
-    let is_quns_busy = is_quns_fullscreen_or_busy();
-    // SAFETY: Inspecting the foreground window's geometry, style, class, and exe path.
-    let (is_borderless, exe_path, class_name) = unsafe {
+    let is_d3d_fullscreen = is_quns_d3d_fullscreen();
+    // SAFETY: Inspecting the foreground window's class and exe path.
+    let (exe_path, class_name) = unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() {
-            (false, None, None)
+            (None, None)
         } else {
-            let borderless = check_foreground_borderless(fg);
             let cls = query_class_name(fg);
             let mut pid = 0u32;
             GetWindowThreadProcessId(fg, Some(&raw mut pid));
             let exe = query_exe_path(pid);
-            (borderless, exe, cls)
+            (exe, cls)
         }
     };
 
     should_bypass(BypassInput {
-        is_d3d_fullscreen_or_busy: is_quns_busy,
-        is_borderless_fullscreen: is_borderless,
+        is_d3d_fullscreen_or_busy: is_d3d_fullscreen,
+        is_borderless_fullscreen: false,
         exe_path: exe_path.as_deref(),
         class_name: class_name.as_deref(),
         blacklist_exes: DEFAULT_BLACKLIST_EXES,
@@ -196,16 +228,17 @@ pub fn should_bypass_foreground() -> bool {
     })
 }
 
-fn is_quns_fullscreen_or_busy() -> bool {
+fn is_quns_d3d_fullscreen() -> bool {
     // SAFETY: Standard documented Shell notification-state query.
     unsafe {
         match SHQueryUserNotificationState() {
-            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY,
+            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN,
             Err(_) => false,
         }
     }
 }
 
+#[allow(dead_code)]
 unsafe fn check_foreground_borderless(hwnd: HWND) -> bool {
     let mut win_rect = RECT::default();
     if unsafe { GetWindowRect(hwnd, &raw mut win_rect) }.is_err() {
@@ -319,8 +352,8 @@ pub fn run_doctor() {
     );
     println!(
         "  Fullscreen:   {}",
-        if is_quns_fullscreen_or_busy() {
-            "active (bypass would engage)"
+        if is_quns_d3d_fullscreen() {
+            "active (QUNS_RUNNING_D3D_FULL_SCREEN — bypass engaged)"
         } else {
             "inactive (switcher ready)"
         }

@@ -27,6 +27,7 @@ pub const GLASSALT_EXTRA_INFO: usize = 0x474C_4153;
 
 static CURRENT_MODE: AtomicU8 = AtomicU8::new(Mode::Idle as u8);
 static RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK_STATE: RefCell<StateMachine> = const { RefCell::new(StateMachine::new()) };
@@ -155,6 +156,20 @@ impl HookHandle {
         RESET_REQUESTED.store(true, Ordering::Release);
         CURRENT_MODE.store(Mode::Idle as u8, Ordering::Release);
     }
+
+    /// Pauses or resumes `Alt+Tab` interception without unhooking.
+    pub fn set_paused(paused: bool) {
+        PAUSED.store(paused, Ordering::Release);
+        if paused {
+            Self::request_reset();
+        }
+    }
+
+    /// Returns whether interception is currently paused.
+    #[must_use]
+    pub fn is_paused() -> bool {
+        PAUSED.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for HookHandle {
@@ -220,6 +235,14 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
 
     // Ignore injected/synthetic events and our own extra-info tag to prevent recursion.
     if (info.flags & LLKHF_INJECTED) != 0 || info.dwExtraInfo == GLASSALT_EXTRA_INFO {
+        return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+    }
+
+    // When paused from the system tray, pass Alt+Tab straight to Windows default.
+    if PAUSED.load(Ordering::Acquire) {
+        if RESET_REQUESTED.swap(false, Ordering::AcqRel) {
+            HOOK_STATE.with(|cell| cell.borrow_mut().reset());
+        }
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
 
