@@ -1,6 +1,6 @@
 [package]
 name = "glassalt"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 rust-version = "1.85"
 description = "Sub-3 MB macOS-style Alt+Tab and Alt+~ window switcher for Windows 11 in pure Rust + Win32"

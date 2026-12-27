@@ -173,7 +173,13 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
                         HookHandle::request_reset();
                         continue;
                     }
-                    groups = index.lock().map(|i| i.grouped()).unwrap_or_default();
+                    groups = index
+                        .lock()
+                        .map(|mut i| {
+                            i.refresh_from_os();
+                            i.grouped()
+                        })
+                        .unwrap_or_default();
                     if groups.is_empty() {
                         active_mode = Mode::Idle;
                         overlay.hide();
@@ -196,7 +202,13 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
                         continue;
                     }
                     if groups.is_empty() {
-                        groups = index.lock().map(|i| i.grouped()).unwrap_or_default();
+                        groups = index
+                            .lock()
+                            .map(|mut i| {
+                                i.refresh_from_os();
+                                i.grouped()
+                            })
+                            .unwrap_or_default();
                         selected_group = 0;
                     }
                     if let Some(group) = groups.get(selected_group)
