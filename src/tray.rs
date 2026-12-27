@@ -59,7 +59,6 @@ use crate::hook::HookHandle;
 use crate::overlay::{
     RectF, apply_acrylic_backdrop, draw_brand_mark, draw_liquid_glass_panel, draw_specular_pill,
 };
-use crate::settings;
 
 const WM_TRAY_ICON: u32 = WM_APP + 42;
 const TRAY_ICON_ID: u32 = 1;
@@ -79,6 +78,8 @@ const BTN_H_DIP: f32 = 36.0;
 static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static WELCOME_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SETTINGS_REQUESTED: AtomicBool = AtomicBool::new(false);
+static WELCOME_REQUESTED: AtomicBool = AtomicBool::new(false);
 static WELCOME_OPEN: AtomicBool = AtomicBool::new(false);
 static WELCOME_DISMISSED: AtomicBool = AtomicBool::new(false);
 static WELCOME_BTN_HOVER: AtomicBool = AtomicBool::new(false);
@@ -160,6 +161,18 @@ impl TrayIcon {
     #[must_use]
     pub fn exit_requested() -> bool {
         EXIT_REQUESTED.load(Ordering::Acquire)
+    }
+
+    /// Consumes a pending **Settings…** menu request so the dialog runs outside `tray_wnd_proc`.
+    #[must_use]
+    pub fn take_settings_request() -> bool {
+        SETTINGS_REQUESTED.swap(false, Ordering::AcqRel)
+    }
+
+    /// Consumes a pending **Welcome / Controls** request so the dialog runs outside `tray_wnd_proc`.
+    #[must_use]
+    pub fn take_welcome_request() -> bool {
+        WELCOME_REQUESTED.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -774,7 +787,7 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             return LRESULT(0);
         } else if event == WM_LBUTTONDBLCLK {
-            show_welcome_dialog();
+            WELCOME_REQUESTED.store(true, Ordering::Release);
             return LRESULT(0);
         }
     }
@@ -827,10 +840,10 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 HookHandle::set_paused(!HookHandle::is_paused());
             }
             CMD_SETTINGS => {
-                settings::show_settings_dialog();
+                SETTINGS_REQUESTED.store(true, Ordering::Release);
             }
             CMD_WELCOME => {
-                show_welcome_dialog();
+                WELCOME_REQUESTED.store(true, Ordering::Release);
             }
             CMD_EXIT => {
                 EXIT_REQUESTED.store(true, Ordering::Release);

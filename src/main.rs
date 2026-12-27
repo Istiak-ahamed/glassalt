@@ -168,6 +168,30 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
             }
         }
 
+        // Open Settings / Welcome from the top-level loop (never re-entrantly inside tray_wnd_proc).
+        if TrayIcon::take_settings_request() {
+            active_mode = Mode::Idle;
+            groups.clear();
+            overlay.hide();
+            dirty = false;
+            HookHandle::request_reset();
+            settings::show_settings_dialog();
+            HookHandle::request_reset();
+            while event_rx.try_recv().is_ok() {}
+            continue;
+        }
+        if TrayIcon::take_welcome_request() {
+            active_mode = Mode::Idle;
+            groups.clear();
+            overlay.hide();
+            dirty = false;
+            HookHandle::request_reset();
+            tray::show_welcome_dialog();
+            HookHandle::request_reset();
+            while event_rx.try_recv().is_ok() {}
+            continue;
+        }
+
         while let Ok(ev) = event_rx.try_recv() {
             match ev {
                 UiEvent::OpenApps { reverse } => {

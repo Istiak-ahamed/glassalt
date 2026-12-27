@@ -121,12 +121,16 @@ pub fn update<F: FnOnce(&mut Config)>(mutate: F) -> Config {
         let prev_startup = guard.launch_at_startup;
         mutate(&mut guard);
         let cfg = *guard;
-        if cfg.launch_at_startup != prev_startup {
-            let _ = apply_launch_at_startup(cfg.launch_at_startup);
+        if cfg.launch_at_startup != prev_startup
+            && let Err(err) = apply_launch_at_startup(cfg.launch_at_startup)
+        {
+            eprintln!("glassalt startup toggle error: {err}");
         }
         cfg
     };
-    let _ = save_to_disk(updated);
+    if let Err(err) = save_to_disk(updated) {
+        eprintln!("glassalt settings save error: {err}");
+    }
     updated
 }
 
@@ -202,6 +206,10 @@ fn settings_path() -> Option<PathBuf> {
 
 fn load_from_disk() -> Option<Config> {
     let path = settings_path()?;
+    load_from_path(&path)
+}
+
+fn load_from_path(path: &std::path::Path) -> Option<Config> {
     let text = std::fs::read_to_string(path).ok()?;
     Some(from_json(&text))
 }
@@ -210,6 +218,10 @@ fn save_to_disk(cfg: Config) -> Result<(), String> {
     let Some(path) = settings_path() else {
         return Err("APPDATA not set".to_owned());
     };
+    save_to_path(&path, cfg)
+}
+
+fn save_to_path(path: &std::path::Path, cfg: Config) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
@@ -295,5 +307,26 @@ mod tests {
             Clearness::Balanced.accent_abgr(Theme::Dark),
             Clearness::Balanced.accent_abgr(Theme::Light)
         );
+    }
+
+    #[test]
+    fn save_and_load_from_disk_persists_settings() {
+        let dir = std::env::temp_dir().join(format!("glassalt_cfg_test_{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let expected = Config {
+            theme: Theme::Light,
+            clearness: Clearness::Frosted,
+            specular_glow: false,
+            show_hint: false,
+            show_chips: true,
+            launch_at_startup: false,
+        };
+        save_to_path(&path, expected).expect("save should succeed");
+        let loaded = load_from_path(&path).expect("load should succeed");
+        assert_eq!(loaded, expected);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
