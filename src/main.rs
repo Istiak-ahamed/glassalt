@@ -3,6 +3,7 @@
 //! `glassalt` — standalone Windows 11 macOS-style `Alt+Tab` window switcher.
 
 mod actions;
+mod bench;
 mod hook;
 mod icons;
 mod overlay;
@@ -84,7 +85,10 @@ fn main() {
         }
         CliMode::Doctor => run_doctor(),
         CliMode::Bench => {
-            println!("glassalt --bench: harness scaffolded (QPC + RAM lands in Day 7).");
+            if let Err(err) = bench::run_bench() {
+                eprintln!("glassalt --bench failed: {err}");
+                std::process::exit(1);
+            }
         }
         CliMode::Try => {
             if let Err(err) = run_interactive(true) {
