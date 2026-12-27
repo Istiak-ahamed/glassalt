@@ -8,14 +8,18 @@ No WebView2. No taskbar replacement. No background service. No account. No telem
 
 With multiple browser, terminal, and editor windows open, Windows 11 flattens everything into a crowded thumbnail wall — and 24H2 removed the classic-icon registry toggle. `glassalt` groups windows by app with crisp native icons, chains directly from `Alt+Tab` into `Alt+~` (scan code `0x29`) without releasing `Alt`, and leaves your taskbar untouched.
 
-## Measured Footprint (pending Day 7 `--bench`)
+## Measured Footprint (Windows 11 build 26300, release build)
 
 | Metric | `glassalt` v0.1.0 | Notes |
 | --- | --- | --- |
-| Binary size | `TBD (< 3 MB target)` | Single standalone `.exe`, zero extra DLLs |
-| Private RAM (idle / active) | `TBD (< 25 MB target)` | Reproduce via `glassalt.exe --bench` |
-| Popup latency (P50 / P99) | `TBD (< 5 ms target)` | Hook callback → DirectComposition commit |
-| Idle CPU | `TBD (~0%)` | Event-driven (`SetWinEventHook`), no polling |
+| Binary size | `0.28 MB` (`291,840` bytes) | Single standalone `.exe`, zero extra DLLs |
+| Private RAM (idle / post-bench) | `1.69 MB` / `18.29 MB` | Reproduce via `glassalt.exe --bench` |
+| Working set (idle / post-bench) | `8.76 MB` / `40.73 MB` | Reported by `GetProcessMemoryInfo` |
+| Popup latency (P50 / P95 / P99) | `0.593 ms` / `1.176 ms` / `1.391 ms` | Hook callback → DirectComposition commit (100 runs) |
+
+```powershell
+.\glassalt.exe --bench
+```
 
 ## Try It Zero-Risk (`--try`)
 
