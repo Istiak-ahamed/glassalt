@@ -2,3 +2,16 @@
 *.pdb
 *.tmp
 dist/
+
+# AI / agent tooling & local guides
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+skills-lock.json
+.agents/
+.gemini/
+.claude/
+.cursor/
+.codex/
+Windows 11 Switcher Engineering Playbook.md
+*.playbook.md
