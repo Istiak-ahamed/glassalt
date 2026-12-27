@@ -1,0 +1,50 @@
+# glassalt
+
+**macOS-style `Alt+Tab` and `Alt+~` window switching for Windows 11 — one native Rust `.exe`.**
+
+No WebView2. No taskbar replacement. No background service. No account. No telemetry.
+
+## Why Not Default Windows Alt+Tab?
+
+With multiple browser, terminal, and editor windows open, Windows 11 flattens everything into a crowded thumbnail wall — and 24H2 removed the classic-icon registry toggle. `glassalt` groups windows by app with crisp native icons, chains directly from `Alt+Tab` into `Alt+~` (scan code `0x29`) without releasing `Alt`, and leaves your taskbar untouched.
+
+## Measured Footprint (pending Day 7 `--bench`)
+
+| Metric | `glassalt` v0.1.0 | Notes |
+| --- | --- | --- |
+| Binary size | `TBD (< 3 MB target)` | Single standalone `.exe`, zero extra DLLs |
+| Private RAM (idle / active) | `TBD (< 25 MB target)` | Reproduce via `glassalt.exe --bench` |
+| Popup latency (P50 / P99) | `TBD (< 5 ms target)` | Hook callback → DirectComposition commit |
+| Idle CPU | `TBD (~0%)` | Event-driven (`SetWinEventHook`), no polling |
+
+## Try It Zero-Risk (`--try`)
+
+```powershell
+.\glassalt.exe --try
+```
+
+`--try` writes zero registry keys, skips autostart, and creates zero files. Delete the `.exe` to uninstall completely.
+
+## Keybindings (while holding `Alt`)
+
+| Key | Action |
+| --- | --- |
+| `Alt + Tab` / `Shift` | Cycle grouped apps (forward / reverse) |
+| `Alt + ~` (scan code `0x29`) | Cycle windows of the selected app (chains straight from `Alt+Tab`) |
+| `1–9` | Jump directly to item #1–9 |
+| `W` | Close selected window |
+| `Q` | Quit selected app gracefully (`WM_CLOSE`) |
+| `Esc` | Cancel without switching |
+| `← / → / Click` | Move selection / switch via mouse |
+
+## Trust, SmartScreen & Honest Caveats (`v0.1.0`)
+
+- **Unsigned (for now):** Built strictly on public GitHub Actions (`SHA256SUMS.txt` attached; VirusTotal scan linked in every release). Verify with `Get-FileHash`, or build locally with `cargo build --release`. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+- **Smart App Control (SAC):** Fresh Windows 11 installs enforcing SAC block unsigned `.exe` files until signed builds ship.
+- **Admin/Elevated windows (UIPI):** Standard mode (`asInvoker`) cannot switch *away* from focused elevated windows.
+- **Fullscreen games:** Automatically bypassed via `SHQueryUserNotificationState` + optional blacklist.
+- **Virtual desktops:** Scoped to the current desktop by default (`only_current_desktop = true`).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
