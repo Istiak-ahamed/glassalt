@@ -8,6 +8,7 @@ mod hook;
 mod icons;
 mod overlay;
 mod state;
+mod tray;
 mod windows;
 
 use std::env;
@@ -24,6 +25,7 @@ use hook::HookHandle;
 use icons::{IconRequest, IconResolver, IconResult};
 use overlay::{GlassOverlay, OverlayItem};
 use state::{Mode, UiEvent};
+use tray::TrayIcon;
 use windows::{AppGroup, WindowIndex, WindowTracker};
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -129,6 +131,11 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
     let index = Arc::new(Mutex::new(WindowIndex::new(true)));
     let _tracker = WindowTracker::install(Arc::clone(&index))?;
     let mut overlay = GlassOverlay::create()?;
+    let _tray = TrayIcon::create()?;
+
+    if !try_mode {
+        tray::show_welcome_dialog();
+    }
 
     let (icon_tx, icon_rx) = mpsc::sync_channel::<IconResult>(64);
     let icon_resolver = IconResolver::spawn(128, icon_tx)?;
@@ -142,7 +149,7 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
     let mut selected_window = 0usize;
     let mut dirty = false;
 
-    while RUNNING.load(Ordering::Acquire) {
+    while RUNNING.load(Ordering::Acquire) && !TrayIcon::exit_requested() {
         // Pump Win32 messages required for SetWinEventHook & overlay HWND.
         // SAFETY: Standard non-blocking message pump on the UI thread.
         unsafe {
@@ -328,7 +335,8 @@ fn run_interactive(try_mode: bool) -> Result<(), String> {
                 selected_window,
                 &icon_resolver,
             );
-            let _ = overlay.render_and_show(&items, sel);
+            let show_tile_labels = active_mode == Mode::WindowCycle;
+            let _ = overlay.render_and_show_with_labels(&items, sel, show_tile_labels);
             dirty = false;
         }
 
@@ -441,5 +449,87 @@ mod tests {
     #[test]
     fn rejects_unknown_flag() {
         assert!(parse_args(["glassalt", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn app_group_cycles_distinct_windows_on_alt_tilde_and_commits() {
+        use crate::state::{Key, KeyEvent, SCAN_CODE_TILDE, StateAction, StateMachine};
+        use crate::windows::WindowEntry;
+
+        let group = AppGroup {
+            group_key: "aumid:chrome".to_owned(),
+            windows: vec![
+                WindowEntry {
+                    hwnd: 101,
+                    pid: 10,
+                    title: "Docs".to_owned(),
+                    aumid: Some("Chrome".to_owned()),
+                    exe_path: Some(r"C:\chrome.exe".to_owned()),
+                    group_key: "aumid:chrome".to_owned(),
+                },
+                WindowEntry {
+                    hwnd: 202,
+                    pid: 10,
+                    title: "GitHub".to_owned(),
+                    aumid: Some("Chrome".to_owned()),
+                    exe_path: Some(r"C:\chrome.exe".to_owned()),
+                    group_key: "aumid:chrome".to_owned(),
+                },
+                WindowEntry {
+                    hwnd: 303,
+                    pid: 10,
+                    title: "Terminal".to_owned(),
+                    aumid: Some("Chrome".to_owned()),
+                    exe_path: Some(r"C:\chrome.exe".to_owned()),
+                    group_key: "aumid:chrome".to_owned(),
+                },
+            ],
+        };
+
+        let mut sm = StateMachine::new();
+
+        sm.handle_event(KeyEvent {
+            key: Key::AltLeft,
+            scan_code: 0x38,
+            is_down: true,
+        });
+
+        // First Alt+~ opens WindowCycle on window index 1 (hwnd 202).
+        let a1 = sm.handle_event(KeyEvent {
+            key: Key::Other,
+            scan_code: SCAN_CODE_TILDE,
+            is_down: true,
+        });
+        assert_eq!(
+            a1,
+            StateAction::Consume(Some(UiEvent::OpenWindows { reverse: false }))
+        );
+        assert_eq!(sm.mode(), Mode::WindowCycle);
+        let selected = initial_index(group.windows.len(), false);
+        assert_eq!(group.windows[selected].hwnd, 202);
+
+        // Second Alt+~ advances to hwnd 303.
+        let a2 = sm.handle_event(KeyEvent {
+            key: Key::Other,
+            scan_code: SCAN_CODE_TILDE,
+            is_down: true,
+        });
+        assert_eq!(
+            a2,
+            StateAction::Consume(Some(UiEvent::CycleWindows { reverse: false }))
+        );
+        let selected = step_index(selected, group.windows.len(), false);
+        assert_eq!(group.windows[selected].hwnd, 303);
+
+        // Releasing Alt commits hwnd 303 and resets cleanly to Idle.
+        let (rel, commit) = sm.handle_event_with_commit(KeyEvent {
+            key: Key::AltLeft,
+            scan_code: 0x38,
+            is_down: false,
+        });
+        assert_eq!(rel, StateAction::Pass);
+        assert_eq!(commit, Some(UiEvent::Commit));
+        assert_eq!(sm.mode(), Mode::Idle);
+        assert_eq!(group.windows[selected].hwnd, 303);
     }
 }
