@@ -51,7 +51,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetForegroundWindow, HWND_TOPMOST, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
@@ -374,8 +374,9 @@ impl GlassOverlay {
         let cfg = config::current();
         apply_acrylic_backdrop_themed(self.hwnd.0, cfg.theme, cfg.clearness);
 
-        let (work_rect, monitor_w) = active_monitor_work_area();
-        let dpi = query_window_dpi(self.hwnd.0);
+        let (work_rect, monitor_w, monitor_dpi) = active_monitor_work_area();
+        // Use the target monitor's DPI, not the hidden window's (stale) previous monitor.
+        let dpi = monitor_dpi.unwrap_or_else(|| query_window_dpi(self.hwnd.0));
         let dpi_scale = (dpi as f32) / (DEFAULT_DPI as f32);
 
         let counts: Vec<usize> = items.iter().map(|i| i.window_count).collect();
@@ -389,7 +390,12 @@ impl GlassOverlay {
 
         let w_px = layout.width_px.max(1) as u32;
         let h_px = layout.height_px.max(1) as u32;
-        self.gfx.ensure_size(w_px, h_px)?;
+        // Sleep/resume or a GPU reset leaves the resident D3D/D2D/DComp device removed;
+        // rebuild the pipeline once and retry instead of failing forever.
+        if let Err(first) = self.gfx.ensure_size(w_px, h_px) {
+            self.gfx = init_device_resources(self.hwnd.0, w_px, h_px)
+                .map_err(|e| format!("{first}; device recreate failed: {e}"))?;
+        }
 
         let (x, y) = center_on_monitor(
             work_rect.left,
@@ -400,7 +406,13 @@ impl GlassOverlay {
             layout.height_px,
         );
 
-        self.draw_frame(&layout, items, selected_index, dpi as f32, show_tile_labels)?;
+        if let Err(first) =
+            self.draw_frame(&layout, items, selected_index, dpi as f32, show_tile_labels)
+        {
+            self.gfx = init_device_resources(self.hwnd.0, w_px, h_px)
+                .map_err(|e| format!("{first}; device recreate failed: {e}"))?;
+            self.draw_frame(&layout, items, selected_index, dpi as f32, show_tile_labels)?;
+        }
 
         // SAFETY: Repositioning without stealing focus or activating the overlay.
         unsafe {
@@ -1255,7 +1267,7 @@ fn draw_placeholder(ctx: &ID2D1DeviceContext, rect: RectF, brush: &ID2D1SolidCol
     }
 }
 
-fn active_monitor_work_area() -> (RECT, i32) {
+fn active_monitor_work_area() -> (RECT, i32, Option<u32>) {
     // SAFETY: Anchor on cursor monitor, falling back to foreground window monitor.
     unsafe {
         let mut pt = POINT::default();
@@ -1272,7 +1284,12 @@ fn active_monitor_work_area() -> (RECT, i32) {
         };
         if GetMonitorInfoW(monitor, &raw mut mi).as_bool() {
             let w = (mi.rcWork.right - mi.rcWork.left).max(320);
-            (mi.rcWork, w)
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dx, &raw mut dy)
+                .ok()
+                .filter(|()| dx > 0)
+                .map(|()| dx);
+            (mi.rcWork, w, dpi)
         } else {
             let fallback = RECT {
                 left: 0,
@@ -1280,7 +1297,7 @@ fn active_monitor_work_area() -> (RECT, i32) {
                 right: 1920,
                 bottom: 1080,
             };
-            (fallback, 1920)
+            (fallback, 1920, None)
         }
     }
 }
